@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Recargas FF Pro</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+  .card { max-width: 440px; margin: 0 auto; background: #1e293b; border-radius: 14px; padding: 18px; box-shadow: 0 10px 25px rgba(0,0,0,0.35); }
+  h2 { margin: 0 0 12px; font-size: 1.25rem; }
+  label { display: block; margin-top: 12px; font-size: 0.9rem; color: #cbd5e1; }
+  input, select, button { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 11px; border-radius: 8px; border: 1px solid #334155; font-size: 1rem; }
+  input, select { background: #0f172a; color: #fff; }
+  button { background: #22c55e; color: #052e16; font-weight: bold; border: none; cursor: pointer; margin-top: 16px; }
+  button.secondary { background: #334155; color: #f8fafc; margin-top: 8px; }
+  .box { background: #0f172a; border: 1px dashed #475569; border-radius: 8px; padding: 12px; margin-top: 12px; font-size: 0.92rem; line-height: 1.5; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div id="fase1">
+    <h2>1. Datos de recarga</h2>
+    <label>ID de jugador (Free Fire)</label>
+    <input id="playerId" type="text" placeholder="Ej. 123456789" inputmode="numeric">
+
+    <label>Paquete</label>
+    <select id="paquete">
+      <option value="100 Diamantes|350">100 Diamantes - 350 Bs</option>
+      <option value="310 Diamantes|1050">310 Diamantes - 1.050 Bs</option>
+      <option value="520 Diamantes|1750">520 Diamantes - 1.750 Bs</option>
+      <option value="1060 Diamantes|3500">1.060 Diamantes - 3.500 Bs</option>
+    </select>
+
+    <button id="btnIrPago">Continuar al Pago Móvil</button>
+  </div>
+
+  <div id="fase2" class="hidden">
+    <h2>2. Pago Móvil</h2>
+    <div class="box" id="datosPago"></div>
+
+    <label>Referencia del pago</label>
+    <input id="referencia" type="text" placeholder="Últimos dígitos o referencia">
+
+    <label>Comprobante / capture (opcional)</label>
+    <input id="comprobante" type="file" accept="image/*">
+
+    <button id="btnEnviar">Ya pagué, enviar pedido</button>
+    <button class="secondary" id="btnVolver">Volver</button>
+  </div>
+
+  <div id="fase3" class="hidden">
+    <h2>3. Estado de tu orden</h2>
+    <div class="box" id="estadoOrden">Enviando orden...</div>
+    <button class="secondary" id="btnNueva">Hacer otra recarga</button>
+  </div>
+</div>
+
+<script>
+const CONFIG = {
+  banco: "Banesco (0134)",
+  telefono: "0412-0000000",
+  cedula: "V-00000000"
+};
+
+let ordenActual = null;
+let intervaloEstado = null;
+
+const fase1 = document.getElementById("fase1");
+const fase2 = document.getElementById("fase2");
+const fase3 = document.getElementById("fase3");
+
+document.getElementById("btnIrPago").onclick = () => {
+  const playerId = document.getElementById("playerId").value.trim();
+  if (!playerId) return alert("Escribe el ID del jugador.");
+  const [nombrePaquete, montoBs] = document.getElementById("paquete").value.split("|");
+  ordenActual = { player_id: playerId, paquete: nombrePaquete, monto_bs: Number(montoBs) };
+  document.getElementById("datosPago").innerHTML =
+    `<b>Banco:</b> ${CONFIG.banco}<br>` +
+    `<b>Teléfono:</b> ${CONFIG.telefono}<br>` +
+    `<b>Cédula:</b> ${CONFIG.cedula}<br>` +
+    `<b>Monto exacto:</b> ${ordenActual.monto_bs} Bs<br>` +
+    `<b>Paquete:</b> ${ordenActual.paquete}`;
+  fase1.classList.add("hidden");
+  fase2.classList.remove("hidden");
+};
+
+document.getElementById("btnVolver").onclick = () => {
+  fase2.classList.add("hidden");
+  fase1.classList.remove("hidden");
+};
+
+document.getElementById("btnEnviar").onclick = async () => {
+  const referencia = document.getElementById("referencia").value.trim();
+  if (!referencia) return alert("Ingresa la referencia del pago.");
+  const btn = document.getElementById("btnEnviar");
+  btn.disabled = true;
+  btn.textContent = "Enviando...";
+
+  try {
+    const res = await fetch("/api/pedido", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accion: "crear",
+        player_id: ordenActual.player_id,
+        paquete: ordenActual.paquete,
+        monto_bs: ordenActual.monto_bs,
+        referencia
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.orden_id) throw new Error(data.error || "Error al crear orden");
+
+    ordenActual.orden_id = data.orden_id;
+    fase2.classList.add("hidden");
+    fase3.classList.remove("hidden");
+    document.getElementById("estadoOrden").innerHTML =
+      `<b>Orden:</b> ${data.orden_id}<br><b>Estado:</b> PENDIENTE (verificando pago...)`;
+
+    iniciarConsultaEstado(data.orden_id);
+  } catch (err) {
+    alert("Error: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Ya pagué, enviar pedido";
+  }
+};
+
+function iniciarConsultaEstado(ordenId) {
+  if (intervaloEstado) clearInterval(intervaloEstado);
+  intervaloEstado = setInterval(async () => {
+    try {
+      const res = await fetch(`/api/pedido?orden_id=${encodeURIComponent(ordenId)}`);
+      const data = await res.json();
+      if (!data.estado) return;
+
+      let textoEstado = data.estado;
+      if (data.estado === "APROBADO") {
+        textoEstado = "¡Recarga completada! Tu pedido fue aprobado.";
+        clearInterval(intervaloEstado);
+      } else if (data.estado === "RECHAZADO") {
+        textoEstado = "Pedido rechazado. Revisa tu referencia o contáctanos.";
+        clearInterval(intervaloEstado);
+      }
+
+      document.getElementById("estadoOrden").innerHTML =
+        `<b>Orden:</b> ${ordenId}<br>` +
+        `<b>ID Jugador:</b> ${ordenActual.player_id}<br>` +
+        `<b>Estado:</b> ${textoEstado}`;
+    } catch (_) {}
+  }, 4000);
+}
+
+document.getElementById("btnNueva").onclick = () => {
+  if (intervaloEstado) clearInterval(intervaloEstado);
+  document.getElementById("referencia").value = "";
+  fase3.classList.add("hidden");
+  fase1.classList.remove("hidden");
+};
+</script>
+</body>
+  </html>
+  
